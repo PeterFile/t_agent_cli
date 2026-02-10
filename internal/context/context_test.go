@@ -31,10 +31,10 @@ func (f *fakeTmux) SendKeys(paneID, text string, literal bool) error {
 }
 
 type fakeStates struct {
-	mu      sync.Mutex
-	series  []fsm.State
+	mu       sync.Mutex
+	series   []fsm.State
 	fallback fsm.State
-	calls   int
+	calls    int
 }
 
 func (f *fakeStates) PaneState(_ string) (fsm.State, bool) {

@@ -60,19 +60,19 @@ type Model struct {
 }
 
 type styles struct {
-	panel      lipgloss.Style
-	title      lipgloss.Style
-	header     lipgloss.Style
-	row        lipgloss.Style
-	selected   lipgloss.Style
-	command    lipgloss.Style
-	input      lipgloss.Style
-	status     lipgloss.Style
-	waiting    lipgloss.Style
-	working    lipgloss.Style
-	done       lipgloss.Style
-	error      lipgloss.Style
-	idle       lipgloss.Style
+	panel    lipgloss.Style
+	title    lipgloss.Style
+	header   lipgloss.Style
+	row      lipgloss.Style
+	selected lipgloss.Style
+	command  lipgloss.Style
+	input    lipgloss.Style
+	status   lipgloss.Style
+	waiting  lipgloss.Style
+	working  lipgloss.Style
+	done     lipgloss.Style
+	error    lipgloss.Style
+	idle     lipgloss.Style
 }
 
 // New constructs a dashboard model.
