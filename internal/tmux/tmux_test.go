@@ -89,17 +89,20 @@ func TestListPanes_EmptyOutput(t *testing.T) {
 	}
 }
 
-func TestListPanes_MalformedLine(t *testing.T) {
+func TestListPanes_MalformedLineReturnsError(t *testing.T) {
 	raw := "%0\t$0\t1-main\t0\t0\tbash\t/home\t1234\t1\ngarbage\n%1\t$0\t1-main\t0\t1\tcodex\t/proj\t5678\t0\n"
 	m := &mockCommander{output: []byte(raw)}
 	c := NewClient(m)
 
 	panes, err := c.ListPanes("")
-	if err != nil {
+	if err == nil {
+		t.Fatal("expected error for malformed pane line")
+	}
+	if !strings.Contains(err.Error(), "malformed pane line") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(panes) != 2 {
-		t.Errorf("expected 2 (skip malformed), got %d", len(panes))
+		t.Errorf("expected 2 parsed panes, got %d", len(panes))
 	}
 }
 
@@ -131,6 +134,19 @@ func TestPipePane(t *testing.T) {
 	}
 	if !strings.Contains(args[4], "/tmp/log.raw") {
 		t.Errorf("log path not in args: %v", args)
+	}
+}
+
+func TestPipePane_EscapesSingleQuoteInLogPath(t *testing.T) {
+	m := &mockCommander{}
+	c := NewClient(m)
+
+	if err := c.PipePane("%3", "/tmp/a'b.log"); err != nil {
+		t.Fatal(err)
+	}
+	args := m.lastArgs()
+	if args[4] != "cat >> '/tmp/a'\"'\"'b.log'" {
+		t.Errorf("unexpected pipe command: %q", args[4])
 	}
 }
 
@@ -235,6 +251,24 @@ func TestCapturePane(t *testing.T) {
 	args := m.lastArgs()
 	if !contains(args, "-S") || !contains(args, "-50") {
 		t.Errorf("expected -S -50: %v", args)
+	}
+}
+
+func TestCapturePane_InvalidLines(t *testing.T) {
+	for _, lines := range []int{0, -5} {
+		m := &mockCommander{}
+		c := NewClient(m)
+
+		_, err := c.CapturePane("%7", lines)
+		if err == nil {
+			t.Fatalf("expected error for lines=%d", lines)
+		}
+		if !strings.Contains(err.Error(), "lines must be > 0") {
+			t.Fatalf("unexpected error for lines=%d: %v", lines, err)
+		}
+		if len(m.calls) != 0 {
+			t.Fatalf("expected no tmux call for lines=%d, got %d", lines, len(m.calls))
+		}
 	}
 }
 

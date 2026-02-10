@@ -69,16 +69,25 @@ func (c *Client) ListPanes(session string) ([]Pane, error) {
 
 	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	var panes []Pane
-	for _, line := range lines {
+	var malformedCount int
+	var firstParseErr error
+	for i, line := range lines {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			continue
 		}
 		p, err := parsePaneLine(line)
 		if err != nil {
-			continue // skip malformed lines
+			malformedCount++
+			if firstParseErr == nil {
+				firstParseErr = fmt.Errorf("line %d: %w", i+1, err)
+			}
+			continue
 		}
 		panes = append(panes, p)
+	}
+	if malformedCount > 0 {
+		return panes, fmt.Errorf("list-panes: %d malformed pane line(s), first error: %w", malformedCount, firstParseErr)
 	}
 	return panes, nil
 }
@@ -117,11 +126,15 @@ func parsePaneLine(line string) (Pane, error) {
 
 // PipePane attaches a pipe-pane to capture output to logPath.
 func (c *Client) PipePane(paneID, logPath string) error {
-	out, err := c.cmd.Run("pipe-pane", "-t", paneID, "-o", fmt.Sprintf("cat >> '%s'", logPath))
+	out, err := c.cmd.Run("pipe-pane", "-t", paneID, "-o", fmt.Sprintf("cat >> %s", shellSingleQuote(logPath)))
 	if err != nil {
 		return fmt.Errorf("pipe-pane %s: %w (%s)", paneID, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 // UnpipePane detaches pipe-pane from a pane.
@@ -170,6 +183,9 @@ func (c *Client) SplitWindow(target, cmd, cwd string) (string, error) {
 // CapturePane captures the visible content (last N lines) of a pane.
 // This is a fallback mechanism; prefer pipe-pane for continuous capture.
 func (c *Client) CapturePane(paneID string, lines int) (string, error) {
+	if lines <= 0 {
+		return "", fmt.Errorf("capture-pane %s: lines must be > 0 (got %d)", paneID, lines)
+	}
 	startLine := fmt.Sprintf("-%d", lines)
 	out, err := c.cmd.Run("capture-pane", "-p", "-t", paneID, "-S", startLine)
 	if err != nil {
