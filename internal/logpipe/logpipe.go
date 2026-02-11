@@ -166,11 +166,14 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) prepareFiles(files LogFiles) (int64, error) {
-	if err := os.MkdirAll(m.logDir, 0o755); err != nil {
+	if err := os.MkdirAll(m.logDir, 0o700); err != nil {
 		return 0, fmt.Errorf("mkdir %s: %w", m.logDir, err)
 	}
+	if err := os.Chmod(m.logDir, 0o700); err != nil {
+		return 0, fmt.Errorf("chmod %s: %w", m.logDir, err)
+	}
 
-	rawFile, err := os.OpenFile(files.RawPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	rawFile, err := os.OpenFile(files.RawPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("open raw log %s: %w", files.RawPath, err)
 	}
@@ -183,7 +186,7 @@ func (m *Manager) prepareFiles(files LogFiles) (int64, error) {
 		return 0, fmt.Errorf("close raw log %s: %w", files.RawPath, err)
 	}
 
-	cleanFile, err := os.OpenFile(files.CleanPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	cleanFile, err := os.OpenFile(files.CleanPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("open clean log %s: %w", files.CleanPath, err)
 	}
@@ -207,7 +210,7 @@ func (m *Manager) runCleaner(ctx context.Context, rawPath, cleanPath string, sta
 		return
 	}
 
-	clean, err := os.OpenFile(cleanPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	clean, err := os.OpenFile(cleanPath, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}
@@ -279,7 +282,7 @@ func sanitizeToken(s string) string {
 		switch {
 		case unicode.IsLetter(r), unicode.IsDigit(r):
 			b.WriteRune(r)
-		case r == '-', r == '_', r == '.', r == '%':
+		case r == '-', r == '_', r == '.':
 			b.WriteRune(r)
 		default:
 			b.WriteByte('_')
@@ -304,6 +307,7 @@ const (
 // Cleaner strips ANSI control sequences and resolves CR-overwrite output.
 type Cleaner struct {
 	state cleanerState
+	sawCR bool
 	line  bytes.Buffer
 	out   bytes.Buffer
 }
@@ -325,6 +329,7 @@ func (c *Cleaner) Process(chunk []byte) []byte {
 // Flush emits the trailing incomplete line (if any).
 func (c *Cleaner) Flush() []byte {
 	c.out.Reset()
+	c.sawCR = false
 	if c.line.Len() > 0 {
 		c.out.Write(c.line.Bytes())
 		c.line.Reset()
@@ -366,11 +371,23 @@ func (c *Cleaner) consume(b byte) {
 }
 
 func (c *Cleaner) consumeText(b byte) {
+	if c.sawCR {
+		if b == '\n' {
+			c.out.Write(c.line.Bytes())
+			c.out.WriteByte('\n')
+			c.line.Reset()
+			c.sawCR = false
+			return
+		}
+		c.line.Reset()
+		c.sawCR = false
+	}
+
 	switch b {
 	case 0x1b:
 		c.state = stateEscape
 	case '\r':
-		c.line.Reset()
+		c.sawCR = true
 	case '\n':
 		c.out.Write(c.line.Bytes())
 		c.out.WriteByte('\n')

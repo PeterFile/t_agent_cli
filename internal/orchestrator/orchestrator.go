@@ -532,13 +532,9 @@ func (o *Orchestrator) publishError(err error) {
 
 func (o *Orchestrator) publish(update Update) {
 	o.mu.RLock()
-	subs := make([]chan Update, 0, len(o.subscribers))
-	for ch := range o.subscribers {
-		subs = append(subs, ch)
-	}
-	o.mu.RUnlock()
+	defer o.mu.RUnlock()
 
-	for _, ch := range subs {
+	for ch := range o.subscribers {
 		select {
 		case ch <- update:
 		default:
@@ -553,8 +549,14 @@ func (o *Orchestrator) shutdown() {
 		panes = append(panes, runtime)
 	}
 	o.panes = make(map[string]*paneRuntime)
-	subs := o.subscribers
+	subs := make([]chan Update, 0, len(o.subscribers))
+	for ch := range o.subscribers {
+		subs = append(subs, ch)
+	}
 	o.subscribers = make(map[chan Update]struct{})
+	for _, ch := range subs {
+		close(ch)
+	}
 	o.mu.Unlock()
 
 	for _, runtime := range panes {
@@ -562,8 +564,5 @@ func (o *Orchestrator) shutdown() {
 		if err := o.logpipe.Detach(runtime.pane.ID); err != nil {
 			o.publishError(fmt.Errorf("orchestrator shutdown detach %s: %w", runtime.pane.ID, err))
 		}
-	}
-	for ch := range subs {
-		close(ch)
 	}
 }

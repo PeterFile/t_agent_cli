@@ -1,8 +1,9 @@
 package patterns
 
 var codexPromptPatterns = []string{
-	`(?i)\bcodex\b.*\b(ready|waiting)\b`,
-	`(?i)\b(press (?:enter|return) to (?:send|continue)|type your (?:message|prompt))\b`,
+	`(?i)\bcodex\b.*\b(ready|waiting|input|instruction)\b`,
+	`(?i)\b(press (?:enter|return)(?: to)? (?:send|continue)|enter to send|type your (?:message|prompt)|what(?:'s| is)? next|how can i help)\b`,
+	`^\s*(?:codex>\s*|[>❯›])\s*$`,
 }
 
 var codexWorkingPatterns = []string{

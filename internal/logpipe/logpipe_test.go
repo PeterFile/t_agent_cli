@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,18 @@ func TestCleanerHandlesCarriageReturnAndBackspace(t *testing.T) {
 	}
 }
 
+func TestCleanerPreservesCRLFLines(t *testing.T) {
+	c := NewCleaner()
+	var got []byte
+	got = append(got, c.Process([]byte("line1\r\nline2\r\n"))...)
+	got = append(got, c.Flush()...)
+
+	want := "line1\nline2\n"
+	if string(got) != want {
+		t.Fatalf("cleaned output mismatch:\n got: %q\nwant: %q", string(got), want)
+	}
+}
+
 func TestCleanerHandlesChunkBoundaries(t *testing.T) {
 	c := NewCleaner()
 	var got []byte
@@ -102,10 +115,10 @@ func TestAttachStreamsRawToCleanLog(t *testing.T) {
 	if fake.pipeCalls[0].logPath != files.RawPath {
 		t.Fatalf("PipePane logPath=%q, want %q", fake.pipeCalls[0].logPath, files.RawPath)
 	}
-	if filepath.Base(files.RawPath) != "1-main_%3.raw.log" {
+	if filepath.Base(files.RawPath) != "1-main__3.raw.log" {
 		t.Fatalf("raw log filename=%q", filepath.Base(files.RawPath))
 	}
-	if filepath.Base(files.CleanPath) != "1-main_%3.log" {
+	if filepath.Base(files.CleanPath) != "1-main__3.log" {
 		t.Fatalf("clean log filename=%q", filepath.Base(files.CleanPath))
 	}
 
@@ -166,6 +179,49 @@ func TestAttachPipePaneFailureCleansUpTask(t *testing.T) {
 	}
 	if got := len(m.tasks); got != 0 {
 		t.Fatalf("tasks should be cleaned up, got %d", got)
+	}
+}
+
+func TestAttach_UsesPrivatePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not reliable on windows")
+	}
+
+	tmp := t.TempDir()
+	fake := &fakePipeClient{}
+	m, err := NewManager(fake, Config{LogDir: tmp, TailPollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("NewManager() error: %v", err)
+	}
+
+	files, err := m.Attach(context.Background(), tmux.Pane{ID: "%10", SessionName: "1-main"})
+	if err != nil {
+		t.Fatalf("Attach() error: %v", err)
+	}
+	defer func() { _ = m.Detach("%10") }()
+
+	dirInfo, err := os.Stat(tmp)
+	if err != nil {
+		t.Fatalf("Stat(dir) error: %v", err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("log dir perm=%#o, want %#o", got, 0o700)
+	}
+
+	rawInfo, err := os.Stat(files.RawPath)
+	if err != nil {
+		t.Fatalf("Stat(raw) error: %v", err)
+	}
+	if got := rawInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("raw log perm=%#o, want %#o", got, 0o600)
+	}
+
+	cleanInfo, err := os.Stat(files.CleanPath)
+	if err != nil {
+		t.Fatalf("Stat(clean) error: %v", err)
+	}
+	if got := cleanInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("clean log perm=%#o, want %#o", got, 0o600)
 	}
 }
 

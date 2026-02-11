@@ -320,3 +320,44 @@ func TestRequestWatcher_InvalidJSONReportsErrorAndDeletesFile(t *testing.T) {
 		t.Fatalf("Spawn calls=%d, want 0", spawner.callCount())
 	}
 }
+
+func TestOutputLooksReady_CodexSupportsChevronPrompt(t *testing.T) {
+	if got := outputLooksReady("codex", "  › "); !got {
+		t.Fatal("outputLooksReady() should accept codex chevron prompt")
+	}
+}
+
+func TestOutputLooksReady_CodexSupportsSendHint(t *testing.T) {
+	if got := outputLooksReady("codex", "Press Enter to send"); !got {
+		t.Fatal("outputLooksReady() should accept codex send hint")
+	}
+}
+
+func TestRequestWatcher_CreatesRequestDirWithPrivatePerm(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "requests")
+	spawner := &fakeSpawner{}
+	w, err := NewRequestWatcher(spawner, RequestWatcherConfig{RequestDir: dir})
+	if err != nil {
+		t.Fatalf("NewRequestWatcher() error: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	results, errs := w.Start(ctx)
+	defer cancel()
+
+	select {
+	case <-results:
+		t.Fatal("unexpected spawn result")
+	case <-errs:
+		t.Fatal("unexpected watcher error")
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("Stat() error: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("request dir perm=%#o, want %#o", got, 0o700)
+	}
+}

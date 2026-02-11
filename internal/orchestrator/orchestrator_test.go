@@ -261,3 +261,46 @@ func sawUpdateType(ch <-chan Update, typ UpdateType) bool {
 		}
 	}
 }
+
+func TestPublishAndShutdown_Concurrent(t *testing.T) {
+	disc := &fakeDiscovery{events: make(chan discovery.Event), errs: make(chan error)}
+	logs := &fakeLogpipe{filesByPane: map[string]logpipe.LogFiles{}}
+	reg := &fakeRegistry{}
+
+	orch, err := New(Config{
+		Discovery:      disc,
+		Logpipe:        logs,
+		Registry:       reg,
+		MatcherFactory: func(_ string) fsm.Matcher { return scriptedMatcher{} },
+	})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	for i := 0; i < 32; i++ {
+		ch := orch.Subscribe(8)
+		go drainUpdates(ch)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 4000; i++ {
+			orch.publish(Update{Type: UpdatePaneStateChanged})
+		}
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	orch.shutdown()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for publish goroutine")
+	}
+}
+
+func drainUpdates(ch <-chan Update) {
+	for range ch {
+	}
+}

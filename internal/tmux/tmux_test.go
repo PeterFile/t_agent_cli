@@ -132,7 +132,7 @@ func TestPipePane(t *testing.T) {
 	if args[0] != "pipe-pane" || args[2] != "%3" {
 		t.Errorf("unexpected args: %v", args)
 	}
-	if !strings.Contains(args[4], "/tmp/log.raw") {
+	if !strings.Contains(args[3], "/tmp/log.raw") {
 		t.Errorf("log path not in args: %v", args)
 	}
 }
@@ -145,8 +145,8 @@ func TestPipePane_EscapesSingleQuoteInLogPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := m.lastArgs()
-	if args[4] != "cat >> '/tmp/a'\"'\"'b.log'" {
-		t.Errorf("unexpected pipe command: %q", args[4])
+	if args[3] != "cat >> '/tmp/a'\"'\"'b.log'" {
+		t.Errorf("unexpected pipe command: %q", args[3])
 	}
 }
 
@@ -269,6 +269,32 @@ func TestCapturePane_InvalidLines(t *testing.T) {
 		if len(m.calls) != 0 {
 			t.Fatalf("expected no tmux call for lines=%d, got %d", lines, len(m.calls))
 		}
+	}
+}
+
+func TestSelectPane(t *testing.T) {
+	m := &mockCommander{}
+	c := NewClient(m)
+
+	if err := c.SelectPane("%5"); err != nil {
+		t.Fatal(err)
+	}
+	args := m.lastArgs()
+	if len(args) != 3 || args[0] != "select-pane" || args[2] != "%5" {
+		t.Fatalf("unexpected args: %v", args)
+	}
+}
+
+func TestKillPane(t *testing.T) {
+	m := &mockCommander{}
+	c := NewClient(m)
+
+	if err := c.KillPane("%8"); err != nil {
+		t.Fatal(err)
+	}
+	args := m.lastArgs()
+	if len(args) != 3 || args[0] != "kill-pane" || args[2] != "%8" {
+		t.Fatalf("unexpected args: %v", args)
 	}
 }
 

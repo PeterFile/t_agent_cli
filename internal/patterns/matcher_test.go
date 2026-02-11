@@ -18,6 +18,20 @@ func TestNewMatcher_CoversKnownAgentsAndFallback(t *testing.T) {
 			want:      StateWaitingInput,
 		},
 		{
+			name:      "codex chevron prompt",
+			agentType: "codex",
+			line:      "›",
+			current:   StateWorking,
+			want:      StateWaitingInput,
+		},
+		{
+			name:      "codex send hint",
+			agentType: "codex",
+			line:      "Press Enter to send",
+			current:   StateWorking,
+			want:      StateWaitingInput,
+		},
+		{
 			name:      "gemini working",
 			agentType: "gemini",
 			line:      "Gemini is thinking about the approach...",

@@ -126,7 +126,7 @@ func parsePaneLine(line string) (Pane, error) {
 
 // PipePane attaches a pipe-pane to capture output to logPath.
 func (c *Client) PipePane(paneID, logPath string) error {
-	out, err := c.cmd.Run("pipe-pane", "-t", paneID, "-o", fmt.Sprintf("cat >> %s", shellSingleQuote(logPath)))
+	out, err := c.cmd.Run("pipe-pane", "-t", paneID, fmt.Sprintf("cat >> %s", shellSingleQuote(logPath)))
 	if err != nil {
 		return fmt.Errorf("pipe-pane %s: %w (%s)", paneID, err, strings.TrimSpace(string(out)))
 	}
@@ -192,4 +192,22 @@ func (c *Client) CapturePane(paneID string, lines int) (string, error) {
 		return "", fmt.Errorf("capture-pane %s: %w (%s)", paneID, err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
+}
+
+// SelectPane focuses the target pane in tmux.
+func (c *Client) SelectPane(paneID string) error {
+	out, err := c.cmd.Run("select-pane", "-t", paneID)
+	if err != nil {
+		return fmt.Errorf("select-pane %s: %w (%s)", paneID, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// KillPane terminates one pane.
+func (c *Client) KillPane(paneID string) error {
+	out, err := c.cmd.Run("kill-pane", "-t", paneID)
+	if err != nil {
+		return fmt.Errorf("kill-pane %s: %w (%s)", paneID, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

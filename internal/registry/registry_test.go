@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,44 @@ func TestUpsertPaneWritesAtomicallyWithoutTempLeak(t *testing.T) {
 		if strings.Contains(entry.Name(), ".tmp") {
 			t.Fatalf("unexpected temp file leak: %q", entry.Name())
 		}
+	}
+}
+
+func TestUpsertPane_UsesPrivatePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not reliable on windows")
+	}
+
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "secure", "registry.json")
+
+	r, err := New(Config{
+		Path:    path,
+		Session: "1-main",
+		Now:     time.Now,
+	})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	if err := r.UpsertPane("%1", PaneRecord{AgentType: "codex", State: "IDLE"}); err != nil {
+		t.Fatalf("UpsertPane() error: %v", err)
+	}
+
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat(file) error: %v", err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("registry file perm=%#o, want %#o", got, 0o600)
+	}
+
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("Stat(dir) error: %v", err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("registry dir perm=%#o, want %#o", got, 0o700)
 	}
 }
 

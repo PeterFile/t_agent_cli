@@ -304,10 +304,14 @@ var (
 	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	ansiOSCRe = regexp.MustCompile(`\x1b\].*?(?:\x07|\x1b\\)`)
 
-	genericReadyRe = regexp.MustCompile(`(?im)\b(waiting for (?:your )?(?:input|instruction)s?|ready for (?:your )?(?:next )?(?:input|instruction)s?|how can i help|what(?:'s| is)? next)\b|^\s*(?:[\w.-]+@[\w.-]+:)?[~\w./:-]*\s*(?:\$|>|❯)\s*$`)
-	codexReadyRe   = regexp.MustCompile(`(?im)\bcodex\b.*\bready\b|^\s*codex>\s*$`)
-	geminiReadyRe  = regexp.MustCompile(`(?im)\bgemini\b.*\bready\b|^\s*gemini>\s*$`)
-	claudeReadyRe  = regexp.MustCompile(`(?im)\bclaude\b.*\bready\b|^\s*claude>\s*$`)
+	genericReadyRe = regexp.MustCompile(`(?im)\b(waiting for (?:your )?(?:input|instruction)s?|ready for (?:your )?(?:next )?(?:input|instruction)s?|how can i help|what(?:'s| is)? next)\b|^\s*(?:[\w.-]+@[\w.-]+:)?[~\w./:-]*\s*(?:\$|>|❯|›)\s*$`)
+
+	codexReadyRe      = regexp.MustCompile(`(?im)\bcodex\b.*\b(ready|waiting|input|instruction)\b`)
+	codexSendHintRe   = regexp.MustCompile(`(?im)\b(press (?:enter|return)(?: to)? (?:send|continue)|enter to send|type your (?:message|prompt)|what(?:'s| is)? next|how can i help)\b`)
+	codexPromptLineRe = regexp.MustCompile(`^\s*(?:codex>\s*|[>❯›])\s*$`)
+
+	geminiReadyRe = regexp.MustCompile(`(?im)\bgemini\b.*\bready\b|^\s*gemini>\s*$`)
+	claudeReadyRe = regexp.MustCompile(`(?im)\bclaude\b.*\bready\b|^\s*claude>\s*$`)
 )
 
 func outputLooksReady(agentType, text string) bool {
@@ -318,24 +322,52 @@ func outputLooksReady(agentType, text string) bool {
 	if clean == "" {
 		return false
 	}
+	lines := tailNonEmptyLines(clean, 16)
+	if len(lines) == 0 {
+		return false
+	}
+	joined := strings.Join(lines, "\n")
+	lastLine := lines[len(lines)-1]
 
 	norm := normalizeAgentType(agentType)
 	switch norm {
 	case "codex":
-		if codexReadyRe.MatchString(clean) {
+		if codexReadyRe.MatchString(joined) || codexSendHintRe.MatchString(joined) || codexPromptLineRe.MatchString(lastLine) {
 			return true
 		}
 	case "gemini":
-		if geminiReadyRe.MatchString(clean) {
+		if geminiReadyRe.MatchString(joined) {
 			return true
 		}
 	case "cc", "claude":
-		if claudeReadyRe.MatchString(clean) {
+		if claudeReadyRe.MatchString(joined) {
 			return true
 		}
 	}
 
-	return genericReadyRe.MatchString(clean)
+	return genericReadyRe.MatchString(joined)
+}
+
+func tailNonEmptyLines(text string, maxLines int) []string {
+	if maxLines <= 0 {
+		maxLines = 1
+	}
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, maxLines)
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		out = append(out, line)
+		if len(out) == maxLines {
+			break
+		}
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
 }
 
 // Spawner is implemented by Dispatcher and used by RequestWatcher.
@@ -405,8 +437,12 @@ func (w *RequestWatcher) loop(ctx context.Context, results chan<- SpawnResult, e
 	defer close(results)
 	defer close(errs)
 
-	if err := os.MkdirAll(w.requestDir, 0o755); err != nil {
+	if err := os.MkdirAll(w.requestDir, 0o700); err != nil {
 		sendErr(errs, fmt.Errorf("dispatch watcher: mkdir %s: %w", w.requestDir, err))
+		return
+	}
+	if err := os.Chmod(w.requestDir, 0o700); err != nil {
+		sendErr(errs, fmt.Errorf("dispatch watcher: chmod %s: %w", w.requestDir, err))
 		return
 	}
 

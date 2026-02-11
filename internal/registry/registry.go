@@ -14,8 +14,8 @@ import (
 const (
 	// CurrentVersion is the on-disk schema version.
 	CurrentVersion  = 1
-	defaultDirPerm  = 0o755
-	defaultFilePerm = 0o644
+	defaultDirPerm  = 0o700
+	defaultFilePerm = 0o600
 )
 
 // PaneRecord is the per-pane status entry stored in registry.json.
@@ -159,6 +159,9 @@ func writeAtomically(path string, doc Document) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, defaultDirPerm); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, defaultDirPerm); err != nil {
+		return fmt.Errorf("chmod %s: %w", dir, err)
 	}
 
 	raw, err := json.MarshalIndent(doc, "", "  ")
