@@ -3,6 +3,7 @@ package patterns
 var geminiPromptPatterns = []string{
 	`(?i)\bgemini\b.*\b(ready|waiting)\b`,
 	`(?i)\bask gemini\b`,
+	`(?i)^\s*gemini>\s*$`,
 }
 
 var geminiWorkingPatterns = []string{

@@ -14,6 +14,15 @@ var commonPromptPatterns = []string{
 	`^\s*(?:[\w.-]+@[\w.-]+:)?[~\w./:-]*\s*(?:\$|>|❯)\s*$`,
 }
 
+var commonPromptTextPatterns = []string{
+	`(?i)\b(waiting for (?:your )?(?:input|instruction)s?|ready for (?:your )?(?:next )?(?:input|instruction)s?)\b`,
+	`(?i)\b(what(?:'s| is)? next|how can i help)\b`,
+}
+
+var commonShellPromptPatterns = []string{
+	`^\s*(?:[\w.-]+@[\w.-]+:)?[~\w./:-]*\s*(?:\$|>|❯)\s*$`,
+}
+
 var commonWorkingPatterns = []string{
 	`(?i)\b(thinking|analyzing|planning|processing|running|executing|working|generating|searching|applying)\b`,
 }

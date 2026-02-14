@@ -104,3 +104,87 @@ func TestNewMatcher_NormalizesAgentType(t *testing.T) {
 		t.Fatalf("Match() = %q, want %q", got, StateWaitingInput)
 	}
 }
+
+func TestIsLikelyPrompt(t *testing.T) {
+	cases := []struct {
+		name      string
+		agentType string
+		text      string
+		want      bool
+	}{
+		{
+			name:      "codex send hint",
+			agentType: "codex",
+			text:      "Press Enter to send",
+			want:      true,
+		},
+		{
+			name:      "gemini prompt",
+			agentType: "gemini",
+			text:      "gemini> ",
+			want:      true,
+		},
+		{
+			name:      "generic shell prompt",
+			agentType: "unknown",
+			text:      "user@host:~/repo$",
+			want:      true,
+		},
+		{
+			name:      "working line",
+			agentType: "codex",
+			text:      "Codex is thinking...",
+			want:      false,
+		},
+		{
+			name:      "codex ignores generic shell prompt",
+			agentType: "codex",
+			text:      "user@host:~/repo$",
+			want:      false,
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsLikelyPrompt(tc.agentType, tc.text); got != tc.want {
+				t.Fatalf("IsLikelyPrompt(%q, %q) = %v, want %v", tc.agentType, tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsLikelyWorking(t *testing.T) {
+	cases := []struct {
+		name      string
+		agentType string
+		text      string
+		want      bool
+	}{
+		{
+			name:      "codex working",
+			agentType: "codex",
+			text:      "Codex is analyzing repository structure",
+			want:      true,
+		},
+		{
+			name:      "claude working",
+			agentType: "claude",
+			text:      "Claude is planning the patch",
+			want:      true,
+		},
+		{
+			name:      "prompt line",
+			agentType: "codex",
+			text:      "what's next",
+			want:      false,
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsLikelyWorking(tc.agentType, tc.text); got != tc.want {
+				t.Fatalf("IsLikelyWorking(%q, %q) = %v, want %v", tc.agentType, tc.text, got, tc.want)
+			}
+		})
+	}
+}
