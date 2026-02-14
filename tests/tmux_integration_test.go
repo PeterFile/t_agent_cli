@@ -25,9 +25,9 @@ import (
 func TestIntegration_OrchestratorDiscoveryAndLogpipe(t *testing.T) {
 	requireTmux(t)
 
-	session := uniqueSessionName("t_agent_it_orch")
-	runTmux(t, "new-session", "-d", "-s", session)
-	t.Cleanup(func() { runTmuxIgnoreErr("kill-session", "-t", session) })
+	sessionName := uniqueSessionName("t_agent_it_orch")
+	sessionID := runTmux(t, "new-session", "-d", "-P", "-F", "#{session_id}", "-s", sessionName)
+	t.Cleanup(func() { runTmuxIgnoreErr("kill-session", "-t", sessionID) })
 
 	client := tmux.New()
 
@@ -36,7 +36,7 @@ func TestIntegration_OrchestratorDiscoveryAndLogpipe(t *testing.T) {
 	registryPath := filepath.Join(root, "registry", "registry.json")
 
 	disc, err := discovery.New(client, discovery.Config{
-		Session:      session,
+		Session:      sessionID,
 		PollInterval: 40 * time.Millisecond,
 	})
 	if err != nil {
@@ -51,7 +51,7 @@ func TestIntegration_OrchestratorDiscoveryAndLogpipe(t *testing.T) {
 	}
 	reg, err := registry.New(registry.Config{
 		Path:    registryPath,
-		Session: session,
+		Session: sessionName,
 	})
 	if err != nil {
 		t.Fatalf("registry.New() error: %v", err)
@@ -87,7 +87,7 @@ func TestIntegration_OrchestratorDiscoveryAndLogpipe(t *testing.T) {
 		"-F",
 		"#{pane_id}",
 		"-t",
-		session,
+		sessionID,
 		`sh -lc 'i=0; while [ "$i" -lt 30 ]; do printf "it-marker-orchestrator\n"; i=$((i+1)); sleep 0.2; done; sleep 2'`,
 	)
 
@@ -133,12 +133,12 @@ func TestIntegration_OrchestratorDiscoveryAndLogpipe(t *testing.T) {
 func TestIntegration_DispatchSpawnPromptInjection(t *testing.T) {
 	requireTmux(t)
 
-	session := uniqueSessionName("t_agent_it_dispatch")
-	runTmux(t, "new-session", "-d", "-s", session)
-	t.Cleanup(func() { runTmuxIgnoreErr("kill-session", "-t", session) })
+	sessionName := uniqueSessionName("t_agent_it_dispatch")
+	sessionID := runTmux(t, "new-session", "-d", "-P", "-F", "#{session_id}", "-s", sessionName)
+	t.Cleanup(func() { runTmuxIgnoreErr("kill-session", "-t", sessionID) })
 
 	client := tmux.New()
-	panes, err := client.ListPanes(session)
+	panes, err := client.ListPanes(sessionID)
 	if err != nil {
 		t.Fatalf("ListPanes() error: %v", err)
 	}

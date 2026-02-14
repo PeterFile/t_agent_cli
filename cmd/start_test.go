@@ -93,3 +93,51 @@ func TestRunStart_PropagatesTUIError(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestNormalizeStartTarget(t *testing.T) {
+	cases := []struct {
+		name    string
+		session string
+		target  string
+		want    string
+	}{
+		{
+			name:    "default target uses session",
+			session: "2-ta",
+			target:  ".",
+			want:    "2-ta",
+		},
+		{
+			name:    "alias target rewrites to full session",
+			session: "2-ta",
+			target:  "ta:0.0",
+			want:    "2-ta:0.0",
+		},
+		{
+			name:    "pane target unchanged",
+			session: "2-ta",
+			target:  "%9",
+			want:    "%9",
+		},
+		{
+			name:    "different target session unchanged",
+			session: "2-ta",
+			target:  "dev:0.0",
+			want:    "dev:0.0",
+		},
+		{
+			name:    "empty session keeps dot",
+			session: "",
+			target:  ".",
+			want:    ".",
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeStartTarget(tc.session, tc.target); got != tc.want {
+				t.Fatalf("normalizeStartTarget(%q, %q) = %q, want %q", tc.session, tc.target, got, tc.want)
+			}
+		})
+	}
+}

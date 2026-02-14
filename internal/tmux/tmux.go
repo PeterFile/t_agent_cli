@@ -5,6 +5,7 @@ package tmux
 import (
 	"fmt"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -165,6 +166,69 @@ func (c *Client) SendKeys(paneID, text string, literal bool) error {
 // SplitWindow creates a new pane by splitting target, optionally running cmd
 // in the given cwd. Returns the new pane ID.
 func (c *Client) SplitWindow(target, cmd, cwd string) (string, error) {
+	runSplit := func(t string) (string, []byte, error) {
+		out, err := c.cmd.Run(splitWindowArgs(t, cmd, cwd)...)
+		if err == nil {
+			return strings.TrimSpace(string(out)), out, nil
+		}
+		return "", out, err
+	}
+
+	origID, origOut, origErr := runSplit(target)
+	if origErr == nil {
+		return origID, nil
+	}
+
+	lastTarget := target
+	lastOut := origOut
+	lastErr := origErr
+
+	missing := extractMissingSessionName(string(lastOut))
+	if missing != "" {
+		if retryTarget, ok := c.resolveSessionTargetAlias(lastTarget, missing); ok && retryTarget != lastTarget {
+			retryID, retryOut, retryErr := runSplit(retryTarget)
+			if retryErr == nil {
+				return retryID, nil
+			}
+			lastTarget = retryTarget
+			lastOut = retryOut
+			lastErr = retryErr
+		}
+	}
+
+	if isMissingWindowOrPaneError(string(lastOut)) {
+		if paneTarget, ok := c.resolveSessionAnchorPaneTarget(lastTarget); ok && paneTarget != lastTarget {
+			retryID, retryOut, retryErr := runSplit(paneTarget)
+			if retryErr == nil {
+				return retryID, nil
+			}
+			return "", fmt.Errorf(
+				"split-window %s: %w (%s); retry split-window %s: %w (%s)",
+				lastTarget,
+				lastErr,
+				strings.TrimSpace(string(lastOut)),
+				paneTarget,
+				retryErr,
+				strings.TrimSpace(string(retryOut)),
+			)
+		}
+	}
+
+	if lastTarget != target {
+		return "", fmt.Errorf(
+			"split-window %s: %w (%s); retry split-window %s: %w (%s)",
+			target,
+			origErr,
+			strings.TrimSpace(string(origOut)),
+			lastTarget,
+			lastErr,
+			strings.TrimSpace(string(lastOut)),
+		)
+	}
+	return "", fmt.Errorf("split-window %s: %w (%s)", target, lastErr, strings.TrimSpace(string(lastOut)))
+}
+
+func splitWindowArgs(target, cmd, cwd string) []string {
 	args := []string{"split-window", "-h", "-P", "-F", "#{pane_id}", "-t", target}
 	if cwd != "" {
 		args = append(args, "-c", cwd)
@@ -172,12 +236,171 @@ func (c *Client) SplitWindow(target, cmd, cwd string) (string, error) {
 	if cmd != "" {
 		args = append(args, cmd)
 	}
+	return args
+}
 
-	out, err := c.cmd.Run(args...)
-	if err != nil {
-		return "", fmt.Errorf("split-window %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+func (c *Client) resolveSessionTargetAlias(target, missing string) (string, bool) {
+	sessionPart, suffix, hasSuffix := strings.Cut(target, ":")
+	sessionPart = strings.TrimSpace(sessionPart)
+	if sessionPart == "" {
+		return "", false
 	}
-	return strings.TrimSpace(string(out)), nil
+	if !isSameSessionToken(sessionPart, missing) {
+		return "", false
+	}
+
+	panes, err := c.ListPanes("")
+	if err != nil {
+		return "", false
+	}
+	sessionSet := make(map[string]struct{})
+	for _, pane := range panes {
+		name := strings.TrimSpace(pane.SessionName)
+		if name == "" {
+			continue
+		}
+		sessionSet[name] = struct{}{}
+	}
+	sessions := make([]string, 0, len(sessionSet))
+	for name := range sessionSet {
+		sessions = append(sessions, name)
+	}
+	sort.Strings(sessions)
+
+	resolved, ok := selectSessionAlias(sessions, missing)
+	if !ok {
+		return "", false
+	}
+	if hasSuffix {
+		return resolved + ":" + suffix, true
+	}
+	return resolved, true
+}
+
+func extractMissingSessionName(out string) string {
+	const marker = "can't find session:"
+	lower := strings.ToLower(out)
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return ""
+	}
+	raw := strings.TrimSpace(out[idx+len(marker):])
+	if raw == "" {
+		return ""
+	}
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Trim(fields[0], `"'`)
+}
+
+func isMissingWindowOrPaneError(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "can't find window:") || strings.Contains(lower, "can't find pane:")
+}
+
+func isSameSessionToken(targetSession, missing string) bool {
+	targetSession = strings.TrimSpace(targetSession)
+	missing = strings.TrimSpace(missing)
+	if targetSession == "" || missing == "" {
+		return false
+	}
+	if targetSession == missing {
+		return true
+	}
+	return normalizeSessionAlias(targetSession) == normalizeSessionAlias(missing)
+}
+
+func selectSessionAlias(sessions []string, missing string) (string, bool) {
+	missing = strings.TrimSpace(missing)
+	if missing == "" {
+		return "", false
+	}
+	for _, name := range sessions {
+		if name == missing {
+			return name, true
+		}
+	}
+
+	wantAlias := normalizeSessionAlias(missing)
+	if wantAlias == "" {
+		return "", false
+	}
+	candidates := make([]string, 0, 4)
+	for _, name := range sessions {
+		if normalizeSessionAlias(name) == wantAlias {
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 1 {
+		return candidates[0], true
+	}
+	return "", false
+}
+
+func normalizeSessionAlias(session string) string {
+	session = strings.TrimSpace(session)
+	for {
+		idx := strings.IndexAny(session, "-_")
+		if idx <= 0 {
+			return session
+		}
+		prefix := session[:idx]
+		if strings.Trim(prefix, "0123456789") != "" {
+			return session
+		}
+		session = session[idx+1:]
+	}
+}
+
+func (c *Client) resolveSessionAnchorPaneTarget(target string) (string, bool) {
+	session, ok := parseTargetSessionName(target)
+	if !ok {
+		return "", false
+	}
+	panes, err := c.ListPanes(session)
+	if err != nil || len(panes) == 0 {
+		return "", false
+	}
+	anchorID := pickSessionAnchorPaneID(panes)
+	if strings.TrimSpace(anchorID) == "" {
+		return "", false
+	}
+	return anchorID, true
+}
+
+func parseTargetSessionName(target string) (string, bool) {
+	target = strings.TrimSpace(target)
+	if target == "" || strings.HasPrefix(target, "%") || strings.HasPrefix(target, "@") {
+		return "", false
+	}
+	session, _, _ := strings.Cut(target, ":")
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return "", false
+	}
+	return session, true
+}
+
+func pickSessionAnchorPaneID(panes []Pane) string {
+	sorted := make([]Pane, len(panes))
+	copy(sorted, panes)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].WindowIndex != sorted[j].WindowIndex {
+			return sorted[i].WindowIndex < sorted[j].WindowIndex
+		}
+		if sorted[i].PaneIndex != sorted[j].PaneIndex {
+			return sorted[i].PaneIndex < sorted[j].PaneIndex
+		}
+		return sorted[i].ID < sorted[j].ID
+	})
+	for _, pane := range sorted {
+		if pane.Active && strings.TrimSpace(pane.ID) != "" {
+			return pane.ID
+		}
+	}
+	return strings.TrimSpace(sorted[0].ID)
 }
 
 // CapturePane captures the visible content (last N lines) of a pane.

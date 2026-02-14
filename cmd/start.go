@@ -48,7 +48,7 @@ var startCmd = &cobra.Command{
 func init() {
 	startCmd.Flags().StringVarP(&startSession, "session", "s", "", "tmux session name to monitor (empty = all)")
 	startCmd.Flags().StringVar(&startTitle, "title", "T-Agent", "dashboard title")
-	startCmd.Flags().StringVarP(&startTarget, "target", "t", ".", "tmux target pane/session for spawn operations")
+	startCmd.Flags().StringVarP(&startTarget, "target", "t", ".", "tmux target pane/session for spawn operations (default: --session when set, else .)")
 	startCmd.Flags().StringVar(&startCWD, "cwd", "", "default working directory for spawned panes")
 	startCmd.Flags().StringVar(&startLogDir, "log-dir", "", "directory for raw/clean pane logs")
 	startCmd.Flags().StringVar(&startRegistry, "registry", "", "registry file path (default ~/.t-agent/registry.json)")
@@ -58,9 +58,11 @@ func init() {
 
 func newStartRuntime() (startRuntime, error) {
 	tmuxClient := tmux.New()
+	session := strings.TrimSpace(startSession)
+	target := normalizeStartTarget(session, strings.TrimSpace(startTarget))
 
 	discoverySvc, err := discovery.New(tmuxClient, discovery.Config{
-		Session: strings.TrimSpace(startSession),
+		Session: session,
 	})
 	if err != nil {
 		return startRuntime{}, err
@@ -75,14 +77,14 @@ func newStartRuntime() (startRuntime, error) {
 
 	registryStore, err := registry.New(registry.Config{
 		Path:    strings.TrimSpace(startRegistry),
-		Session: strings.TrimSpace(startSession),
+		Session: session,
 	})
 	if err != nil {
 		return startRuntime{}, err
 	}
 
 	dispatcher, err := dispatch.New(tmuxClient, dispatch.Config{
-		Target: strings.TrimSpace(startTarget),
+		Target: target,
 		CWD:    strings.TrimSpace(startCWD),
 	})
 	if err != nil {
@@ -183,4 +185,48 @@ func runStart(ctx context.Context, out io.Writer, runtime startRuntime) error {
 		return tuiErr
 	}
 	return orchErr
+}
+
+func normalizeStartTarget(session, target string) string {
+	session = strings.TrimSpace(session)
+	target = strings.TrimSpace(target)
+	if target == "" || target == "." {
+		if session != "" {
+			return session
+		}
+		return "."
+	}
+	if session == "" {
+		return target
+	}
+	if strings.HasPrefix(target, "%") || strings.HasPrefix(target, "@") {
+		return target
+	}
+	targetSession, targetSuffix, hasSuffix := strings.Cut(target, ":")
+	targetSession = strings.TrimSpace(targetSession)
+	if targetSession == "" || targetSession == session {
+		return target
+	}
+	if normalizeSessionAlias(targetSession) != normalizeSessionAlias(session) {
+		return target
+	}
+	if hasSuffix {
+		return session + ":" + targetSuffix
+	}
+	return session
+}
+
+func normalizeSessionAlias(session string) string {
+	session = strings.TrimSpace(session)
+	for {
+		idx := strings.IndexAny(session, "-_")
+		if idx <= 0 {
+			return session
+		}
+		prefix := session[:idx]
+		if strings.Trim(prefix, "0123456789") != "" {
+			return session
+		}
+		session = session[idx+1:]
+	}
 }

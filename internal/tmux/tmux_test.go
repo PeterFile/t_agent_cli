@@ -11,11 +11,23 @@ type mockCommander struct {
 	output []byte
 	err    error
 	calls  [][]string
+
+	outputs [][]byte
+	errs    []error
 }
 
 func (m *mockCommander) Run(args ...string) ([]byte, error) {
+	callIdx := len(m.calls)
 	m.calls = append(m.calls, args)
-	return m.output, m.err
+	out := m.output
+	err := m.err
+	if callIdx < len(m.outputs) {
+		out = m.outputs[callIdx]
+	}
+	if callIdx < len(m.errs) {
+		err = m.errs[callIdx]
+	}
+	return out, err
 }
 
 func (m *mockCommander) lastArgs() []string {
@@ -231,6 +243,153 @@ func TestSplitWindow_NoCwd(t *testing.T) {
 	args := m.lastArgs()
 	if contains(args, "-c") {
 		t.Error("should not have -c when cwd is empty")
+	}
+}
+
+func TestSplitWindow_RetryWithResolvedSessionAlias(t *testing.T) {
+	listPanesOut := strings.Join([]string{
+		"%0\t$0\t2-ta\t0\t0\tzsh\t/home/user\t123\t1",
+		"%1\t$1\twork\t0\t0\tzsh\t/home/user\t124\t1",
+	}, "\n")
+	m := &mockCommander{
+		outputs: [][]byte{
+			[]byte("can't find session: ta"),
+			[]byte(listPanesOut),
+			[]byte("%88\n"),
+		},
+		errs: []error{
+			fmt.Errorf("exit 1"),
+			nil,
+			nil,
+		},
+	}
+	c := NewClient(m)
+
+	id, err := c.SplitWindow("ta:0.0", "", "")
+	if err != nil {
+		t.Fatalf("SplitWindow() error: %v", err)
+	}
+	if id != "%88" {
+		t.Fatalf("paneID=%q, want %%88", id)
+	}
+	if len(m.calls) != 3 {
+		t.Fatalf("command calls=%d, want 3", len(m.calls))
+	}
+	if !contains(m.calls[0], "ta:0.0") {
+		t.Fatalf("first split target missing: %v", m.calls[0])
+	}
+	if !contains(m.calls[2], "2-ta:0.0") {
+		t.Fatalf("retry split target missing: %v", m.calls[2])
+	}
+}
+
+func TestSplitWindow_AmbiguousSessionAliasSkipsRetry(t *testing.T) {
+	listPanesOut := strings.Join([]string{
+		"%0\t$0\t1-ta\t0\t0\tzsh\t/home/user\t123\t1",
+		"%1\t$1\t2-ta\t0\t0\tzsh\t/home/user\t124\t1",
+	}, "\n")
+	m := &mockCommander{
+		outputs: [][]byte{
+			[]byte("can't find session: ta"),
+			[]byte(listPanesOut),
+		},
+		errs: []error{
+			fmt.Errorf("exit 1"),
+			nil,
+		},
+	}
+	c := NewClient(m)
+
+	_, err := c.SplitWindow("ta:0.0", "", "")
+	if err == nil {
+		t.Fatal("SplitWindow() expected error")
+	}
+	if len(m.calls) != 2 {
+		t.Fatalf("command calls=%d, want 2", len(m.calls))
+	}
+	if !strings.Contains(err.Error(), "can't find session: ta") {
+		t.Fatalf("error=%v, want original missing-session detail", err)
+	}
+}
+
+func TestSplitWindow_MissingWindowRetriesWithSessionAnchorPane(t *testing.T) {
+	sessionPanesOut := strings.Join([]string{
+		"%7\t$0\t2-ta\t1\t0\tzsh\t/home/user\t123\t1",
+		"%8\t$0\t2-ta\t2\t0\tzsh\t/home/user\t124\t0",
+	}, "\n")
+	m := &mockCommander{
+		outputs: [][]byte{
+			[]byte("can't find window: 0"),
+			[]byte(sessionPanesOut),
+			[]byte("%91\n"),
+		},
+		errs: []error{
+			fmt.Errorf("exit 1"),
+			nil,
+			nil,
+		},
+	}
+	c := NewClient(m)
+
+	id, err := c.SplitWindow("2-ta:0.0", "", "")
+	if err != nil {
+		t.Fatalf("SplitWindow() error: %v", err)
+	}
+	if id != "%91" {
+		t.Fatalf("paneID=%q, want %%91", id)
+	}
+	if len(m.calls) != 3 {
+		t.Fatalf("command calls=%d, want 3", len(m.calls))
+	}
+	if !contains(m.calls[1], "list-panes") || !contains(m.calls[1], "-t") || !contains(m.calls[1], "2-ta") {
+		t.Fatalf("session list-panes call mismatch: %v", m.calls[1])
+	}
+	if !contains(m.calls[2], "%7") {
+		t.Fatalf("retry should target anchor pane %%7: %v", m.calls[2])
+	}
+}
+
+func TestSplitWindow_RetryAliasThenFallbackMissingWindow(t *testing.T) {
+	allPanesOut := strings.Join([]string{
+		"%0\t$0\t2-ta\t1\t0\tzsh\t/home/user\t123\t1",
+		"%1\t$1\twork\t0\t0\tzsh\t/home/user\t124\t1",
+	}, "\n")
+	sessionPanesOut := strings.Join([]string{
+		"%9\t$0\t2-ta\t1\t0\tzsh\t/home/user\t123\t1",
+	}, "\n")
+	m := &mockCommander{
+		outputs: [][]byte{
+			[]byte("can't find session: ta"),
+			[]byte(allPanesOut),
+			[]byte("can't find window: 0"),
+			[]byte(sessionPanesOut),
+			[]byte("%92\n"),
+		},
+		errs: []error{
+			fmt.Errorf("exit 1"),
+			nil,
+			fmt.Errorf("exit 1"),
+			nil,
+			nil,
+		},
+	}
+	c := NewClient(m)
+
+	id, err := c.SplitWindow("ta:0.0", "", "")
+	if err != nil {
+		t.Fatalf("SplitWindow() error: %v", err)
+	}
+	if id != "%92" {
+		t.Fatalf("paneID=%q, want %%92", id)
+	}
+	if len(m.calls) != 5 {
+		t.Fatalf("command calls=%d, want 5", len(m.calls))
+	}
+	if !contains(m.calls[2], "2-ta:0.0") {
+		t.Fatalf("alias retry target missing: %v", m.calls[2])
+	}
+	if !contains(m.calls[4], "%9") {
+		t.Fatalf("final retry should target anchor pane %%9: %v", m.calls[4])
 	}
 }
 
