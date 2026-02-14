@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,12 +27,16 @@ type sendCall struct {
 type fakeTmuxClient struct {
 	mu sync.Mutex
 
-	splitID  string
-	splitErr error
-	sendErr  error
+	splitID   string
+	splitErr  error
+	sendErr   error
+	sendErrAt map[int]error
 
 	splitCalls []splitCall
 	sendCalls  []sendCall
+	captureOut []string
+	captureErr map[int]error
+	captureReq []int
 }
 
 func (f *fakeTmuxClient) SplitWindow(target, cmd, cwd string) (string, error) {
@@ -51,11 +56,33 @@ func (f *fakeTmuxClient) SendKeys(paneID, text string, literal bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sendCalls = append(f.sendCalls, sendCall{paneID: paneID, text: text, literal: literal})
+	call := len(f.sendCalls)
+	if f.sendErrAt != nil {
+		if err, ok := f.sendErrAt[call]; ok {
+			return err
+		}
+	}
 	return f.sendErr
 }
 
-func (f *fakeTmuxClient) CapturePane(_ string, _ int) (string, error) {
-	return "", nil
+func (f *fakeTmuxClient) CapturePane(_ string, lines int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.captureReq = append(f.captureReq, lines)
+	call := len(f.captureReq)
+	if f.captureErr != nil {
+		if err, ok := f.captureErr[call]; ok {
+			return "", err
+		}
+	}
+	if len(f.captureOut) == 0 {
+		return "", nil
+	}
+	idx := call - 1
+	if idx >= len(f.captureOut) {
+		idx = len(f.captureOut) - 1
+	}
+	return f.captureOut[idx], nil
 }
 
 type fakeReadyWaiter struct {
@@ -173,7 +200,7 @@ func TestSpawn_UnknownAgentTypeFails(t *testing.T) {
 	}
 }
 
-func TestSpawn_ReadyWaitFailureStopsPromptInjection(t *testing.T) {
+func TestSpawn_ReadyWaitFailureFallsBackToBestEffortPromptInjection(t *testing.T) {
 	tmuxClient := &fakeTmuxClient{splitID: "%3"}
 	waiter := &fakeReadyWaiter{err: errors.New("not ready")}
 	d, err := New(tmuxClient, Config{StartupDelay: 0, ReadyWaiter: waiter})
@@ -181,16 +208,171 @@ func TestSpawn_ReadyWaitFailureStopsPromptInjection(t *testing.T) {
 		t.Fatalf("New() error: %v", err)
 	}
 
-	_, err = d.Spawn(context.Background(), SpawnRequest{AgentType: "gemini", Prompt: "hello"})
-	if err == nil {
-		t.Fatal("Spawn() expected error")
+	res, err := d.Spawn(context.Background(), SpawnRequest{AgentType: "gemini", Prompt: "hello"})
+	if err != nil {
+		t.Fatalf("Spawn() error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "wait ready") {
-		t.Fatalf("Spawn() error=%v", err)
+	if !res.PromptInjected {
+		t.Fatal("Spawn() PromptInjected=false, want true")
+	}
+	if !strings.Contains(res.PromptWarning, "wait ready") {
+		t.Fatalf("PromptWarning=%q, want wait ready detail", res.PromptWarning)
 	}
 
-	if len(tmuxClient.sendCalls) != 2 {
-		t.Fatalf("SendKeys calls=%d, want 2", len(tmuxClient.sendCalls))
+	if len(tmuxClient.sendCalls) != 4 {
+		t.Fatalf("SendKeys calls=%d, want 4", len(tmuxClient.sendCalls))
+	}
+}
+
+func TestSpawn_PromptInjectionFailureReturnsWarning(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		splitID:   "%4",
+		sendErrAt: map[int]error{3: errors.New("cannot send")},
+	}
+	waiter := &fakeReadyWaiter{}
+	d, err := New(tmuxClient, Config{StartupDelay: 0, ReadyWaiter: waiter})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	res, err := d.Spawn(context.Background(), SpawnRequest{AgentType: "codex", Prompt: "hello"})
+	if err != nil {
+		t.Fatalf("Spawn() error: %v", err)
+	}
+	if res.PromptInjected {
+		t.Fatal("Spawn() PromptInjected=true, want false")
+	}
+	if !strings.Contains(res.PromptWarning, "send prompt") {
+		t.Fatalf("PromptWarning=%q, want send prompt detail", res.PromptWarning)
+	}
+	if len(tmuxClient.sendCalls) != 3 {
+		t.Fatalf("SendKeys calls=%d, want 3", len(tmuxClient.sendCalls))
+	}
+}
+
+func TestSpawn_CodexPromptStillDraftResubmitsEnter(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		splitID: "%5",
+		captureOut: []string{
+			"› hello from spawn",
+		},
+	}
+	waiter := &fakeReadyWaiter{}
+	d, err := New(tmuxClient, Config{StartupDelay: 0, ReadyWaiter: waiter})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	res, err := d.Spawn(context.Background(), SpawnRequest{
+		AgentType: "codex",
+		Prompt:    "hello from spawn",
+	})
+	if err != nil {
+		t.Fatalf("Spawn() error: %v", err)
+	}
+	if !res.PromptInjected {
+		t.Fatal("Spawn() PromptInjected=false, want true")
+	}
+
+	wantSends := []sendCall{
+		{paneID: "%5", text: "codex", literal: true},
+		{paneID: "%5", text: "Enter", literal: false},
+		{paneID: "%5", text: "hello from spawn", literal: true},
+		{paneID: "%5", text: "Enter", literal: false},
+		{paneID: "%5", text: "Enter", literal: false},
+	}
+	if len(tmuxClient.sendCalls) != len(wantSends) {
+		t.Fatalf("SendKeys calls=%d, want %d", len(tmuxClient.sendCalls), len(wantSends))
+	}
+	for i := range wantSends {
+		if tmuxClient.sendCalls[i] != wantSends[i] {
+			t.Fatalf("send call[%d]=%+v, want %+v", i, tmuxClient.sendCalls[i], wantSends[i])
+		}
+	}
+}
+
+func TestSpawn_CodexPromptDraftAppearsAfterStartupResubmitsEnter(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		splitID: "%14",
+		captureOut: []string{
+			"loading model...",
+			"› delayed prompt",
+		},
+	}
+	waiter := &fakeReadyWaiter{}
+	d, err := New(tmuxClient, Config{StartupDelay: 0, ReadyWaiter: waiter})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	_, err = d.Spawn(context.Background(), SpawnRequest{
+		AgentType: "codex",
+		Prompt:    "delayed prompt",
+	})
+	if err != nil {
+		t.Fatalf("Spawn() error: %v", err)
+	}
+	if len(tmuxClient.sendCalls) != 5 {
+		t.Fatalf("SendKeys calls=%d, want 5", len(tmuxClient.sendCalls))
+	}
+	if tmuxClient.sendCalls[4] != (sendCall{paneID: "%14", text: "Enter", literal: false}) {
+		t.Fatalf("last send call=%+v, want fallback Enter", tmuxClient.sendCalls[4])
+	}
+}
+
+func TestSpawn_CodexPromptAlreadySubmittedSkipsResubmit(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		splitID: "%6",
+		captureOut: []string{
+			"↳ hello",
+		},
+	}
+	waiter := &fakeReadyWaiter{}
+	d, err := New(tmuxClient, Config{StartupDelay: 0, ReadyWaiter: waiter})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	_, err = d.Spawn(context.Background(), SpawnRequest{
+		AgentType: "codex",
+		Prompt:    "hello",
+	})
+	if err != nil {
+		t.Fatalf("Spawn() error: %v", err)
+	}
+	if len(tmuxClient.sendCalls) != 4 {
+		t.Fatalf("SendKeys calls=%d, want 4", len(tmuxClient.sendCalls))
+	}
+}
+
+func TestSpawn_NonCodexPromptSkipsResubmit(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		splitID: "%7",
+		captureOut: []string{
+			"› hello",
+		},
+	}
+	waiter := &fakeReadyWaiter{}
+	d, err := New(tmuxClient, Config{
+		StartupDelay: 0,
+		ReadyWaiter:  waiter,
+		AgentCommands: map[string]string{
+			"gemini": "gemini",
+		},
+	})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	_, err = d.Spawn(context.Background(), SpawnRequest{
+		AgentType: "gemini",
+		Prompt:    "hello",
+	})
+	if err != nil {
+		t.Fatalf("Spawn() error: %v", err)
+	}
+	if len(tmuxClient.sendCalls) != 4 {
+		t.Fatalf("SendKeys calls=%d, want 4", len(tmuxClient.sendCalls))
 	}
 }
 
@@ -327,9 +509,91 @@ func TestOutputLooksReady_CodexSupportsChevronPrompt(t *testing.T) {
 	}
 }
 
+func TestCodexPromptDraftVisible(t *testing.T) {
+	if !codexPromptDraftVisible("› hello", "hello") {
+		t.Fatal("codexPromptDraftVisible() should match prompt draft")
+	}
+	if codexPromptDraftVisible("↳ hello", "hello") {
+		t.Fatal("codexPromptDraftVisible() should ignore submitted prompt")
+	}
+	if !codexPromptSubmittedVisible("↳ hello", "hello") {
+		t.Fatal("codexPromptSubmittedVisible() should match submitted prompt")
+	}
+}
+
 func TestOutputLooksReady_CodexSupportsSendHint(t *testing.T) {
 	if got := outputLooksReady("codex", "Press Enter to send"); !got {
 		t.Fatal("outputLooksReady() should accept codex send hint")
+	}
+}
+
+func TestOutputLooksReady_CodexIgnoresGenericShellPrompt(t *testing.T) {
+	text := strings.Join([]string{
+		"user@host:~/repo$",
+		"Loading MCP servers...",
+	}, "\n")
+	if got := outputLooksReady("codex", text); got {
+		t.Fatal("outputLooksReady() should ignore generic shell prompt for codex")
+	}
+}
+
+func TestOutputLooksReady_CodexPromptSurvivesLongStartupNoise(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Codex ready for your next instruction.\n")
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&b, "noise line %d\n", i)
+	}
+	if got := outputLooksReady("codex", b.String()); !got {
+		t.Fatal("outputLooksReady() should keep prompt in extended tail window")
+	}
+}
+
+func TestCaptureReadyWaiter_StableIdleFallback(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		captureOut: []string{
+			"boot banner\nmcp warning",
+			"boot banner\nmcp warning",
+			"boot banner\nmcp warning",
+		},
+	}
+	waiter := &captureReadyWaiter{
+		tmux:         tmuxClient,
+		timeout:      3 * time.Second,
+		pollInterval: 300 * time.Millisecond,
+		captureLines: 120,
+	}
+
+	err := waiter.Wait(context.Background(), "%2", "codex")
+	if err != nil {
+		t.Fatalf("Wait() error: %v", err)
+	}
+	if len(tmuxClient.captureReq) < 3 {
+		t.Fatalf("CapturePane calls=%d, want >=3 for stable fallback", len(tmuxClient.captureReq))
+	}
+}
+
+func TestCaptureReadyWaiter_StableIdleFallbackRequiresTimeoutBuffer(t *testing.T) {
+	tmuxClient := &fakeTmuxClient{
+		captureOut: []string{
+			"idle banner",
+			"idle banner",
+			"idle banner",
+			"idle banner",
+		},
+	}
+	waiter := &captureReadyWaiter{
+		tmux:         tmuxClient,
+		timeout:      1500 * time.Millisecond,
+		pollInterval: 300 * time.Millisecond,
+		captureLines: 120,
+	}
+
+	err := waiter.Wait(context.Background(), "%2", "codex")
+	if err == nil {
+		t.Fatal("Wait() expected timeout error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("Wait() error=%v, want timeout", err)
 	}
 }
 

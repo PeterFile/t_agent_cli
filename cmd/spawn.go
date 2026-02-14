@@ -25,6 +25,7 @@ var spawnCmd = &cobra.Command{
 		if len(args) > 1 {
 			prompt = strings.Join(args[1:], " ")
 		}
+		promptRequested := strings.TrimSpace(prompt) != ""
 
 		dispatcher, err := dispatch.New(tmux.New(), dispatch.Config{
 			Target: spawnTarget,
@@ -47,9 +48,24 @@ var spawnCmd = &cobra.Command{
 			return err
 		}
 
-		fmt.Printf("t-agent: spawned %s in pane %s\n", res.AgentType, res.PaneID)
+		fmt.Fprintln(cmd.OutOrStdout(), formatSpawnOKMessage(res, promptRequested))
 		return nil
 	},
+}
+
+func formatSpawnOKMessage(res dispatch.SpawnResult, promptRequested bool) string {
+	base := fmt.Sprintf("t-agent: spawn ok: %s in pane %s", res.AgentType, res.PaneID)
+	if !promptRequested {
+		return base
+	}
+	warning := strings.TrimSpace(res.PromptWarning)
+	if warning != "" {
+		return fmt.Sprintf("%s, prompt best-effort (warning: %s)", base, warning)
+	}
+	if res.PromptInjected {
+		return fmt.Sprintf("%s, prompt injected", base)
+	}
+	return fmt.Sprintf("%s, prompt best-effort (warning: prompt injection status unknown)", base)
 }
 
 func init() {

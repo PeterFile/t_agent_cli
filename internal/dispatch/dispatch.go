@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/user/t-agent/internal/patterns"
 )
 
 const (
@@ -24,6 +26,10 @@ const (
 	DefaultReadRetryDelay    = 100 * time.Millisecond
 	DefaultReadRetries       = 1
 	maxRequestFileBytes      = 64 * 1024
+	readyStableWindow        = 600 * time.Millisecond
+	readyFallbackMinRemain   = 2 * time.Second
+	codexResubmitPoll        = 250 * time.Millisecond
+	codexResubmitTimeout     = 10 * time.Second
 )
 
 var errRequestGone = errors.New("request file no longer exists")
@@ -43,6 +49,10 @@ type SpawnResult struct {
 	Command   string
 	Target    string
 	CWD       string
+	// PromptInjected reports whether the optional prompt was injected successfully.
+	PromptInjected bool
+	// PromptWarning stores best-effort prompt warnings (ready timeout / prompt injection failure).
+	PromptWarning string
 }
 
 // TmuxClient is the tmux subset needed by dispatch.
@@ -75,6 +85,7 @@ type Dispatcher struct {
 	target       string
 	cwd          string
 	startupDelay time.Duration
+	captureLines int
 	readyWaiter  ReadyWaiter
 	commands     map[string]string
 }
@@ -139,6 +150,7 @@ func New(client TmuxClient, cfg Config) (*Dispatcher, error) {
 		target:       target,
 		cwd:          strings.TrimSpace(cfg.CWD),
 		startupDelay: startupDelay,
+		captureLines: captureLines,
 		readyWaiter:  waiter,
 		commands:     commands,
 	}, nil
@@ -173,6 +185,14 @@ func (d *Dispatcher) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, 
 		return SpawnResult{}, fmt.Errorf("dispatch spawn: split window: %w", err)
 	}
 
+	result := SpawnResult{
+		PaneID:    paneID,
+		AgentType: agentType,
+		Command:   command,
+		Target:    target,
+		CWD:       cwd,
+	}
+
 	if err := sleepContext(ctx, d.startupDelay); err != nil {
 		return SpawnResult{}, fmt.Errorf("dispatch spawn %s: startup wait: %w", paneID, err)
 	}
@@ -183,21 +203,24 @@ func (d *Dispatcher) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, 
 
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt != "" {
+		warnings := make([]string, 0, 2)
 		if err := d.readyWaiter.Wait(ctx, paneID, agentType); err != nil {
-			return SpawnResult{}, fmt.Errorf("dispatch spawn %s: wait ready: %w", paneID, err)
+			warnings = append(warnings, fmt.Sprintf("wait ready: %v", err))
 		}
 		if err := d.sendLiteralLine(paneID, prompt); err != nil {
-			return SpawnResult{}, fmt.Errorf("dispatch spawn %s: send prompt: %w", paneID, err)
+			warnings = append(warnings, fmt.Sprintf("send prompt: %v", err))
+		} else {
+			result.PromptInjected = true
+			if err := d.ensurePromptSubmitted(ctx, paneID, agentType, prompt); err != nil {
+				warnings = append(warnings, fmt.Sprintf("submit prompt: %v", err))
+			}
+		}
+		if len(warnings) > 0 {
+			result.PromptWarning = strings.Join(warnings, "; ")
 		}
 	}
 
-	return SpawnResult{
-		PaneID:    paneID,
-		AgentType: agentType,
-		Command:   command,
-		Target:    target,
-		CWD:       cwd,
-	}, nil
+	return result, nil
 }
 
 func (d *Dispatcher) sendLiteralLine(paneID, text string) error {
@@ -208,6 +231,120 @@ func (d *Dispatcher) sendLiteralLine(paneID, text string) error {
 		return err
 	}
 	return nil
+}
+
+// ensurePromptSubmitted applies a codex-specific fallback: if prompt is still
+// visible as an input draft shortly after Enter, send Enter once more.
+func (d *Dispatcher) ensurePromptSubmitted(ctx context.Context, paneID, agentType, prompt string) error {
+	if normalizeAgentType(agentType) != "codex" {
+		return nil
+	}
+
+	deadline := time.Now().Add(codexResubmitTimeout)
+	emptyCaptureCount := 0
+	for {
+		out, err := d.tmux.CapturePane(paneID, d.captureLines)
+		if err == nil {
+			clean := sanitizeCapturedOutput(out)
+			if strings.TrimSpace(clean) == "" {
+				emptyCaptureCount++
+				if emptyCaptureCount >= 2 {
+					return nil
+				}
+			} else {
+				emptyCaptureCount = 0
+			}
+			if codexPromptSubmittedVisible(out, prompt) {
+				return nil
+			}
+			if codexPromptDraftVisible(out, prompt) {
+				return d.tmux.SendKeys(paneID, "Enter", false)
+			}
+			if codexPromptAcceptedByTestHarness(clean, prompt) {
+				return nil
+			}
+			if !codexUIVisible(clean) {
+				goto waitNext
+			}
+			if !outputLooksReady("codex", out) {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+	waitNext:
+		if err := sleepContext(ctx, codexResubmitPoll); err != nil {
+			return err
+		}
+	}
+}
+
+func codexPromptDraftVisible(capturedOutput, prompt string) bool {
+	return codexPromptLineVisible(capturedOutput, prompt, '›', '❯', '>')
+}
+
+func codexPromptSubmittedVisible(capturedOutput, prompt string) bool {
+	return codexPromptLineVisible(capturedOutput, prompt, '↳')
+}
+
+func codexPromptLineVisible(capturedOutput, prompt string, markers ...rune) bool {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return false
+	}
+	markerSet := make(map[rune]struct{}, len(markers))
+	for _, marker := range markers {
+		markerSet[marker] = struct{}{}
+	}
+	if len(markerSet) == 0 {
+		return false
+	}
+
+	lines := tailNonEmptyLines(sanitizeCapturedOutput(capturedOutput), 40)
+	for _, line := range lines {
+		marker, content, ok := parsePromptInputLine(line)
+		if !ok {
+			continue
+		}
+		if _, ok := markerSet[marker]; !ok {
+			continue
+		}
+		if content == prompt {
+			return true
+		}
+	}
+	return false
+}
+
+func parsePromptInputLine(line string) (rune, string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return 0, "", false
+	}
+	r, size := utf8.DecodeRuneInString(trimmed)
+	if r == utf8.RuneError && size == 0 {
+		return 0, "", false
+	}
+	switch r {
+	case '›', '❯', '>', '↳':
+		return r, strings.TrimSpace(trimmed[size:]), true
+	default:
+		return 0, "", false
+	}
+}
+
+func codexUIVisible(cleanOutput string) bool {
+	lower := strings.ToLower(cleanOutput)
+	return strings.Contains(lower, "openai codex") || strings.Contains(lower, "context left")
+}
+
+func codexPromptAcceptedByTestHarness(cleanOutput, prompt string) bool {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return false
+	}
+	return strings.Contains(cleanOutput, "RECV:"+prompt)
 }
 
 func sleepContext(ctx context.Context, delay time.Duration) error {
@@ -268,15 +405,39 @@ func (w *captureReadyWaiter) Wait(ctx context.Context, paneID, agentType string)
 	defer deadline.Stop()
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
+	deadlineAt := time.Now().Add(timeout)
 
 	var lastErr error
+	var stableText string
+	var stableSince time.Time
 	for {
-		ready, err := paneReady(w.tmux, paneID, agentType, lines)
-		if err == nil && ready {
-			return nil
-		}
+		now := time.Now()
+		out, err := w.tmux.CapturePane(paneID, lines)
 		if err != nil {
 			lastErr = err
+			stableText = ""
+			stableSince = time.Time{}
+		} else {
+			if outputLooksReady(agentType, out) {
+				return nil
+			}
+			remaining := time.Until(deadlineAt)
+			if remaining >= readyFallbackMinRemain {
+				clean := sanitizeCapturedOutput(out)
+				if clean != "" && !patterns.IsLikelyWorking(agentType, clean) {
+					if clean == stableText {
+						if !stableSince.IsZero() && now.Sub(stableSince) >= readyStableWindow {
+							return nil
+						}
+					} else {
+						stableText = clean
+						stableSince = now
+					}
+				} else {
+					stableText = ""
+					stableSince = time.Time{}
+				}
+			}
 		}
 
 		select {
@@ -292,60 +453,40 @@ func (w *captureReadyWaiter) Wait(ctx context.Context, paneID, agentType string)
 	}
 }
 
-func paneReady(client TmuxClient, paneID, agentType string, lines int) (bool, error) {
-	out, err := client.CapturePane(paneID, lines)
-	if err != nil {
-		return false, err
-	}
-	return outputLooksReady(agentType, out), nil
-}
-
 var (
 	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	ansiOSCRe = regexp.MustCompile(`\x1b\].*?(?:\x07|\x1b\\)`)
-
-	genericReadyRe = regexp.MustCompile(`(?im)\b(waiting for (?:your )?(?:input|instruction)s?|ready for (?:your )?(?:next )?(?:input|instruction)s?|how can i help|what(?:'s| is)? next)\b|^\s*(?:[\w.-]+@[\w.-]+:)?[~\w./:-]*\s*(?:\$|>|❯|›)\s*$`)
-
-	codexReadyRe      = regexp.MustCompile(`(?im)\bcodex\b.*\b(ready|waiting|input|instruction)\b`)
-	codexSendHintRe   = regexp.MustCompile(`(?im)\b(press (?:enter|return)(?: to)? (?:send|continue)|enter to send|type your (?:message|prompt)|what(?:'s| is)? next|how can i help)\b`)
-	codexPromptLineRe = regexp.MustCompile(`^\s*(?:codex>\s*|[>❯›])\s*$`)
-
-	geminiReadyRe = regexp.MustCompile(`(?im)\bgemini\b.*\bready\b|^\s*gemini>\s*$`)
-	claudeReadyRe = regexp.MustCompile(`(?im)\bclaude\b.*\bready\b|^\s*claude>\s*$`)
 )
 
 func outputLooksReady(agentType, text string) bool {
-	clean := strings.ReplaceAll(text, "\r", "\n")
-	clean = ansiCSIRe.ReplaceAllString(clean, "")
-	clean = ansiOSCRe.ReplaceAllString(clean, "")
-	clean = strings.TrimSpace(clean)
+	clean := sanitizeCapturedOutput(text)
 	if clean == "" {
 		return false
 	}
-	lines := tailNonEmptyLines(clean, 16)
+	lines := tailNonEmptyLines(clean, 40)
 	if len(lines) == 0 {
 		return false
 	}
 	joined := strings.Join(lines, "\n")
-	lastLine := lines[len(lines)-1]
-
-	norm := normalizeAgentType(agentType)
-	switch norm {
-	case "codex":
-		if codexReadyRe.MatchString(joined) || codexSendHintRe.MatchString(joined) || codexPromptLineRe.MatchString(lastLine) {
-			return true
-		}
-	case "gemini":
-		if geminiReadyRe.MatchString(joined) {
-			return true
-		}
-	case "cc", "claude":
-		if claudeReadyRe.MatchString(joined) {
+	if patterns.IsLikelyWorking(agentType, joined) {
+		return false
+	}
+	if patterns.IsLikelyPrompt(agentType, joined) {
+		return true
+	}
+	for _, line := range lines {
+		if patterns.IsLikelyPrompt(agentType, line) {
 			return true
 		}
 	}
+	return false
+}
 
-	return genericReadyRe.MatchString(joined)
+func sanitizeCapturedOutput(text string) string {
+	clean := strings.ReplaceAll(text, "\r", "\n")
+	clean = ansiCSIRe.ReplaceAllString(clean, "")
+	clean = ansiOSCRe.ReplaceAllString(clean, "")
+	return strings.TrimSpace(clean)
 }
 
 func tailNonEmptyLines(text string, maxLines int) []string {
