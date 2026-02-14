@@ -220,6 +220,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.commandInput = string(runes[:len(runes)-1])
 			}
 			return m, nil
+		case tea.KeySpace:
+			m.commandInput += " "
+			return m, nil
 		case tea.KeyRunes:
 			m.commandInput += string(msg.Runes)
 			return m, nil

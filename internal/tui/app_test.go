@@ -129,6 +129,25 @@ func TestUpdate_CommandModeExecutesCommands(t *testing.T) {
 	}
 }
 
+func TestUpdate_CommandModeAcceptsSpaceKey(t *testing.T) {
+	source := &fakeSource{
+		snapshot: []orchestrator.PaneStatus{{PaneID: "%1", AgentType: "codex", State: fsm.StateWorking, StartedAt: time.Now()}},
+		updates:  make(chan orchestrator.Update),
+	}
+	model, err := New(Config{Source: source, Controller: &fakeController{}, Now: time.Now})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	model.inputMode = true
+	model.commandInput = "spawn"
+	next, _ := model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m := next.(*Model)
+	if m.commandInput != "spawn " {
+		t.Fatalf("commandInput=%q, want %q", m.commandInput, "spawn ")
+	}
+}
+
 func TestUpdate_AppliesOrchestratorUpdates(t *testing.T) {
 	source := &fakeSource{snapshot: nil, updates: make(chan orchestrator.Update)}
 	model, err := New(Config{Source: source, Controller: &fakeController{}, Now: time.Now})
